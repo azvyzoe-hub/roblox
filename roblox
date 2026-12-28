@@ -1,0 +1,1492 @@
+--[[
+    ZOEHUD — PRISON LIFE HUB (Luau / LocalScript)
+    Estilo: Cyber / Neón oscuro (UIGradient animado, bordes brillantes, sombras sutiles,
+    íconos en pestañas, animaciones con TweenService, arrastre PC/móvil, RightShift).
+
+    CORRECCIÓN DE CÁMARA:
+    - Nunca modifica Camera.CameraType, Camera.CameraSubject ni Camera.CFrame.
+    - La detección de objetivos en FOV usa ViewportSize y WorldToViewportPoint.
+
+    SECCIÓN 7 (VISUALES / ESP):
+    - Boxes 2D nativas (UIStroke/Frame), nombre, distancia, salud y equipo.
+    - Colores por bando (Inmates, Guards, Criminals) + filtros por equipo.
+    - Tracers nativos (líneas desde la parte inferior central de la pantalla).
+    - Resaltado de objetos clave (llaves/tarjetas, escape, armería) configurable en Config.
+]]
+
+--// =====================================================================
+--// 1. CONFIGURACIÓN EDITABLE (ZoeHUD: Tema, Ubicaciones, Roles, Combate y ESP)
+--// =====================================================================
+local Config = {
+    HubTitle = "ZOEHUD",
+    Subtitle = "Prison Life • Cyber/Neon Hub",
+    ToggleKey = Enum.KeyCode.RightShift,
+
+    Defaults = {
+        WalkSpeed = 16,
+        JumpPower = 50,
+        Gravity = 196.2,
+        LowGravity = 65,
+    },
+
+    Combat = {
+        SilentAim = false,
+        ShowFOV = true,
+        TeamCheck = true,
+        FOVRadius = 140,
+        TargetPart = "Head", -- "Head", "HumanoidRootPart", "UpperTorso"
+        TargetParts = { "Head", "HumanoidRootPart", "UpperTorso" },
+        NotifyOnLock = true,
+    },
+
+    Visuals = {
+        ESP = false,
+        ShowBoxes = true,
+        ShowTracers = false,
+        ShowMapItems = false,
+        TeamColors = {
+            Inmates = Color3.fromRGB(255, 175, 45),
+            Guards = Color3.fromRGB(45, 155, 255),
+            Criminals = Color3.fromRGB(255, 65, 95),
+            Other = Color3.fromRGB(185, 195, 220),
+        },
+        TeamFilters = {
+            Inmates = true,
+            Guards = true,
+            Criminals = true,
+            Other = false,
+        },
+        -- Nombres de objetos/partes clave a resaltar en Workspace (editable)
+        KeyItemNames = {
+            "Key card", "Keycard", "Access Card", "Prison Key", "Hammer", "Crowbar", "Pistol", "Shotgun"
+        },
+        -- Zonas clave para alertas/marcadores (escape / armería)
+        KeyZones = {
+            { Name = "Armería", Pos = Vector3.new(835, 100, 2265), Color = Color3.fromRGB(0, 229, 255) },
+            { Name = "Escape Exterior", Pos = Vector3.new(-943, 94, 2063), Color = Color3.fromRGB(0, 255, 163) },
+        },
+    },
+
+    Theme = {
+        BgMain = Color3.fromRGB(10, 12, 18),
+        BgSidebar = Color3.fromRGB(14, 17, 25),
+        BgCard = Color3.fromRGB(20, 24, 35),
+        BgControl = Color3.fromRGB(28, 33, 48),
+        Stroke = Color3.fromRGB(48, 58, 84),
+        TextPrimary = Color3.fromRGB(244, 247, 255),
+        TextMuted = Color3.fromRGB(146, 158, 188),
+        Accent = Color3.fromRGB(0, 229, 255),
+        AccentAlt = Color3.fromRGB(185, 75, 255),
+    },
+
+    AccentPresets = {
+        { Name = "Cian", Primary = Color3.fromRGB(0, 229, 255), Secondary = Color3.fromRGB(185, 75, 255) },
+        { Name = "Neón Verde", Primary = Color3.fromRGB(0, 255, 163), Secondary = Color3.fromRGB(0, 153, 255) },
+        { Name = "Magenta", Primary = Color3.fromRGB(255, 55, 165), Secondary = Color3.fromRGB(120, 70, 255) },
+        { Name = "Solar", Primary = Color3.fromRGB(255, 185, 40), Secondary = Color3.fromRGB(255, 75, 95) },
+        { Name = "Eléctrico", Primary = Color3.fromRGB(95, 135, 255), Secondary = Color3.fromRGB(0, 245, 212) },
+    },
+
+    Locations = {
+        { Name = "Patio", CFrame = CFrame.new(791, 98, 2498) },
+        { Name = "Cafetería", CFrame = CFrame.new(918, 100, 2325) },
+        { Name = "Celdas", CFrame = CFrame.new(919, 100, 2445) },
+        { Name = "Armería", CFrame = CFrame.new(835, 100, 2265) },
+        { Name = "Torre de vigilancia", CFrame = CFrame.new(502, 126, 2588) },
+        { Name = "Estacionamiento", CFrame = CFrame.new(610, 98, 2510) },
+        { Name = "Exterior", CFrame = CFrame.new(-943, 94, 2063) },
+    },
+
+    Teams = {
+        Prisoner = "Inmates",
+        Guard = "Guards",
+        Criminal = "Criminals",
+    },
+
+    RoleTools = {
+        Inmates = { "License Plate", "Shiv (Test)" },
+        Guards = { "Handcuffs (Test)", "Taser (Test)", "Riot Shield (Test)" },
+        Criminals = { "Crowbar (Test)", "Pistol (Test)" },
+    },
+
+    Remotes = {
+        RemoteTeamName = "Remotes",
+        ChangeTeamFunc = "TeamEvent",
+    },
+}
+
+--// =====================================================================
+--// 2. SERVICIOS Y LIMPIEZA PREVIA
+--// =====================================================================
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Teams = game:GetService("Teams")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+
+pcall(function()
+    local coreGui = game:GetService("CoreGui")
+    if coreGui:FindFirstChild("ZoeHUDGui") then
+        coreGui.ZoeHUDGui:Destroy()
+    end
+end)
+pcall(function()
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if pg and pg:FindFirstChild("ZoeHUDGui") then
+        pg.ZoeHUDGui:Destroy()
+    end
+end)
+
+--// =====================================================================
+--// 3. ESTADO, GRADIENTES ANIMADOS Y HELPERS DE UI
+--// =====================================================================
+local State = {
+    LowGravity = false,
+    SavedCFrame = nil,
+    Minimized = false,
+    MenuVisible = true,
+    ActiveTab = nil,
+    Destroyed = false,
+    LockedTargetName = nil,
+}
+
+local AccentFills = {}
+local NeonGradients = {}
+
+local function tween(inst, info, props)
+    local t = TweenService:Create(inst, info, props)
+    t:Play()
+    return t
+end
+
+local function addCorner(parent, radius)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius or 8)
+    c.Parent = parent
+    return c
+end
+
+local function addStroke(parent, color, thickness, transparency)
+    local s = Instance.new("UIStroke")
+    s.Color = color or Config.Theme.Stroke
+    s.Thickness = thickness or 1
+    s.Transparency = transparency or 0
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Parent = parent
+    return s
+end
+
+local function addPadding(parent, pad)
+    local p = Instance.new("UIPadding")
+    local v = pad or 10
+    p.PaddingTop = UDim.new(0, v)
+    p.PaddingBottom = UDim.new(0, v)
+    p.PaddingLeft = UDim.new(0, v)
+    p.PaddingRight = UDim.new(0, v)
+    p.Parent = parent
+    return p
+end
+
+local function createNeonGradient(parent, rotation)
+    local grad = Instance.new("UIGradient")
+    grad.Rotation = rotation or 0
+    grad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Config.Theme.Accent),
+        ColorSequenceKeypoint.new(0.5, Config.Theme.AccentAlt),
+        ColorSequenceKeypoint.new(1, Config.Theme.Accent),
+    })
+    grad.Parent = parent
+    table.insert(NeonGradients, grad)
+    return grad
+end
+
+local function registerNeonStroke(stroke)
+    createNeonGradient(stroke, 25)
+end
+
+local function registerAccentFill(inst, prop)
+    table.insert(AccentFills, { Instance = inst, Property = prop or "BackgroundColor3" })
+    inst[prop or "BackgroundColor3"] = Config.Theme.Accent
+end
+
+local function applyTheme(primary, secondary)
+    Config.Theme.Accent = primary
+    Config.Theme.AccentAlt = secondary
+
+    local seq = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, primary),
+        ColorSequenceKeypoint.new(0.5, secondary),
+        ColorSequenceKeypoint.new(1, primary),
+    })
+
+    for _, grad in ipairs(NeonGradients) do
+        if grad and grad.Parent then
+            grad.Color = seq
+        end
+    end
+
+    local info = TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    for _, entry in ipairs(AccentFills) do
+        if entry.Instance and entry.Instance.Parent then
+            pcall(function()
+                tween(entry.Instance, info, { [entry.Property] = primary })
+            end)
+        end
+    end
+end
+
+local function makeDraggable(frame, handle)
+    handle = handle or frame
+    local dragging = false
+    local dragInput, dragStart, startPos
+
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+
+    handle.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and input == dragInput then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(
+                startPos.X.Scale,
+                startPos.X.Offset + delta.X,
+                startPos.Y.Scale,
+                startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+end
+
+--// =====================================================================
+--// 4. SCREENGUI, CAPA ESP, FOV NEÓN, LOCK BADGE Y TOASTS
+--// =====================================================================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "ZoeHUDGui"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+local attached = pcall(function()
+    ScreenGui.Parent = game:GetService("CoreGui")
+end)
+if not attached or not ScreenGui.Parent then
+    ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local ESPFolder = Instance.new("Folder")
+ESPFolder.Name = "ZoeESPLayer"
+ESPFolder.Parent = ScreenGui
+
+local FOVCircle = Instance.new("Frame")
+FOVCircle.Name = "ZoeFOVCircle"
+FOVCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+FOVCircle.BackgroundTransparency = 1
+FOVCircle.Visible = false
+FOVCircle.ZIndex = 2
+FOVCircle.Parent = ScreenGui
+addCorner(FOVCircle, 999)
+registerNeonStroke(addStroke(FOVCircle, Config.Theme.Accent, 2, 0.15))
+
+local LockBadge = Instance.new("Frame")
+LockBadge.Name = "SilentAimLockBadge"
+LockBadge.AnchorPoint = Vector2.new(0.5, 0)
+LockBadge.Position = UDim2.new(0.5, 0, 0, 18)
+LockBadge.Size = UDim2.new(0, 310, 0, 34)
+LockBadge.BackgroundColor3 = Config.Theme.BgCard
+LockBadge.Visible = false
+LockBadge.ZIndex = 12
+LockBadge.Parent = ScreenGui
+addCorner(LockBadge, 17)
+registerNeonStroke(addStroke(LockBadge, Config.Theme.Accent, 1.5, 0.1))
+
+local LockDot = Instance.new("Frame")
+LockDot.AnchorPoint = Vector2.new(0, 0.5)
+LockDot.Position = UDim2.new(0, 12, 0.5, 0)
+LockDot.Size = UDim2.new(0, 10, 0, 10)
+LockDot.BackgroundColor3 = Color3.fromRGB(0, 255, 163)
+LockDot.BorderSizePixel = 0
+LockDot.Parent = LockBadge
+addCorner(LockDot, 999)
+
+local LockText = Instance.new("TextLabel")
+LockText.Position = UDim2.new(0, 28, 0, 0)
+LockText.Size = UDim2.new(1, -36, 1, 0)
+LockText.BackgroundTransparency = 1
+LockText.Text = "SILENT AIM: SIN OBJETIVO"
+LockText.TextColor3 = Config.Theme.TextPrimary
+LockText.Font = Enum.Font.GothamBold
+LockText.TextSize = 11
+LockText.TextXAlignment = Enum.TextXAlignment.Left
+LockText.Parent = LockBadge
+
+local ToastHolder = Instance.new("Frame")
+ToastHolder.AnchorPoint = Vector2.new(1, 1)
+ToastHolder.Position = UDim2.new(1, -18, 1, -18)
+ToastHolder.Size = UDim2.new(0, 300, 0, 260)
+ToastHolder.BackgroundTransparency = 1
+ToastHolder.ZIndex = 20
+ToastHolder.Parent = ScreenGui
+
+local ToastList = Instance.new("UIListLayout")
+ToastList.Padding = UDim.new(0, 8)
+ToastList.VerticalAlignment = Enum.VerticalAlignment.Bottom
+ToastList.HorizontalAlignment = Enum.HorizontalAlignment.Right
+ToastList.SortOrder = Enum.SortOrder.LayoutOrder
+ToastList.Parent = ToastHolder
+
+local function notify(title, message, duration)
+    duration = duration or 2.6
+    local toast = Instance.new("Frame")
+    toast.Size = UDim2.new(1, 0, 0, 58)
+    toast.Position = UDim2.new(1, 50, 0, 0)
+    toast.BackgroundColor3 = Config.Theme.BgCard
+    toast.BorderSizePixel = 0
+    toast.Parent = ToastHolder
+    addCorner(toast, 9)
+    registerNeonStroke(addStroke(toast, Config.Theme.Accent, 1.2, 0.25))
+
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(0, 4, 1, -12)
+    bar.Position = UDim2.new(0, 7, 0, 6)
+    bar.BorderSizePixel = 0
+    bar.Parent = toast
+    addCorner(bar, 2)
+    createNeonGradient(bar, 90)
+
+    local tLbl = Instance.new("TextLabel")
+    tLbl.Position = UDim2.new(0, 20, 0, 7)
+    tLbl.Size = UDim2.new(1, -28, 0, 18)
+    tLbl.BackgroundTransparency = 1
+    tLbl.Text = title
+    tLbl.TextColor3 = Config.Theme.TextPrimary
+    tLbl.Font = Enum.Font.GothamBold
+    tLbl.TextSize = 13
+    tLbl.TextXAlignment = Enum.TextXAlignment.Left
+    tLbl.Parent = toast
+
+    local mLbl = Instance.new("TextLabel")
+    mLbl.Position = UDim2.new(0, 20, 0, 26)
+    mLbl.Size = UDim2.new(1, -28, 0, 24)
+    mLbl.BackgroundTransparency = 1
+    mLbl.Text = message
+    mLbl.TextColor3 = Config.Theme.TextMuted
+    mLbl.Font = Enum.Font.Gotham
+    mLbl.TextSize = 11
+    mLbl.TextWrapped = true
+    mLbl.TextXAlignment = Enum.TextXAlignment.Left
+    mLbl.Parent = toast
+
+    tween(toast, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+        Position = UDim2.new(0, 0, 0, 0)
+    })
+
+    task.delay(duration, function()
+        if toast and toast.Parent then
+            local out = tween(toast, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+                BackgroundTransparency = 1
+            })
+            tLbl.TextTransparency = 1
+            mLbl.TextTransparency = 1
+            bar.BackgroundTransparency = 1
+            out.Completed:Wait()
+            toast:Destroy()
+        end
+    end)
+end
+
+--// =====================================================================
+--// 5. VENTANA ZOEHUD (NEÓN, GRADIENTE ANIMADO, PESTAÑAS CON ÍCONOS)
+--// =====================================================================
+local FULL_SIZE = UDim2.new(0, 690, 0, 435)
+local MIN_SIZE = UDim2.new(0, 690, 0, 54)
+
+local Shadow = Instance.new("ImageLabel")
+Shadow.Name = "NeonShadow"
+Shadow.AnchorPoint = Vector2.new(0.5, 0.5)
+Shadow.Position = UDim2.new(0.5, 0, 0.5, 4)
+Shadow.Size = FULL_SIZE + UDim2.fromOffset(36, 36)
+Shadow.BackgroundTransparency = 1
+Shadow.Image = "rbxassetid://6014261993"
+Shadow.ImageColor3 = Config.Theme.Accent
+Shadow.ImageTransparency = 0.72
+Shadow.ScaleType = Enum.ScaleType.Slice
+Shadow.SliceCenter = Rect.new(49, 49, 450, 450)
+Shadow.ZIndex = 4
+Shadow.Parent = ScreenGui
+registerAccentFill(Shadow, "ImageColor3")
+
+local MainWindow = Instance.new("Frame")
+MainWindow.Name = "ZoeHUDWindow"
+MainWindow.AnchorPoint = Vector2.new(0.5, 0.5)
+MainWindow.Position = UDim2.new(0.5, 0, 0.5, 0)
+MainWindow.Size = FULL_SIZE
+MainWindow.ClipsDescendants = true
+MainWindow.BackgroundColor3 = Config.Theme.BgMain
+MainWindow.BorderSizePixel = 0
+MainWindow.ZIndex = 6
+MainWindow.Parent = ScreenGui
+addCorner(MainWindow, 14)
+registerNeonStroke(addStroke(MainWindow, Config.Theme.Accent, 1.8, 0.08))
+
+local TopBar = Instance.new("Frame")
+TopBar.Size = UDim2.new(1, 0, 0, 54)
+TopBar.BackgroundColor3 = Config.Theme.BgSidebar
+TopBar.BorderSizePixel = 0
+TopBar.Parent = MainWindow
+
+local TopGlowLine = Instance.new("Frame")
+TopGlowLine.AnchorPoint = Vector2.new(0, 1)
+TopGlowLine.Position = UDim2.new(0, 0, 1, 0)
+TopGlowLine.Size = UDim2.new(1, 0, 0, 2)
+TopGlowLine.BorderSizePixel = 0
+TopGlowLine.Parent = TopBar
+createNeonGradient(TopGlowLine, 0)
+
+local TitleLabel = Instance.new("TextLabel")
+TitleLabel.Position = UDim2.new(0, 18, 0, 7)
+TitleLabel.Size = UDim2.new(0.55, 0, 0, 24)
+TitleLabel.BackgroundTransparency = 1
+TitleLabel.Text = Config.HubTitle
+TitleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+TitleLabel.Font = Enum.Font.GothamBlack
+TitleLabel.TextSize = 20
+TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+TitleLabel.Parent = TopBar
+createNeonGradient(TitleLabel, 0)
+
+local SubLabel = Instance.new("TextLabel")
+SubLabel.Position = UDim2.new(0, 19, 0, 31)
+SubLabel.Size = UDim2.new(0.55, 0, 0, 16)
+SubLabel.BackgroundTransparency = 1
+SubLabel.Text = Config.Subtitle
+SubLabel.TextColor3 = Config.Theme.TextMuted
+SubLabel.Font = Enum.Font.GothamMedium
+SubLabel.TextSize = 11
+SubLabel.TextXAlignment = Enum.TextXAlignment.Left
+SubLabel.Parent = TopBar
+
+local MinBtn = Instance.new("TextButton")
+MinBtn.AnchorPoint = Vector2.new(1, 0.5)
+MinBtn.Position = UDim2.new(1, -54, 0.5, 0)
+MinBtn.Size = UDim2.new(0, 30, 0, 30)
+MinBtn.BackgroundColor3 = Config.Theme.BgControl
+MinBtn.Text = "—"
+MinBtn.TextColor3 = Config.Theme.TextPrimary
+MinBtn.Font = Enum.Font.GothamBold
+MinBtn.TextSize = 14
+MinBtn.Parent = TopBar
+addCorner(MinBtn, 7)
+addStroke(MinBtn, Config.Theme.Stroke, 1, 0.2)
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.AnchorPoint = Vector2.new(1, 0.5)
+CloseBtn.Position = UDim2.new(1, -16, 0.5, 0)
+CloseBtn.Size = UDim2.new(0, 30, 0, 30)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(175, 40, 75)
+CloseBtn.Text = "×"
+CloseBtn.TextColor3 = Config.Theme.TextPrimary
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 17
+CloseBtn.Parent = TopBar
+addCorner(CloseBtn, 7)
+
+makeDraggable(MainWindow, TopBar)
+
+local Sidebar = Instance.new("Frame")
+Sidebar.Position = UDim2.new(0, 0, 0, 54)
+Sidebar.Size = UDim2.new(0, 200, 1, -54)
+Sidebar.BackgroundColor3 = Config.Theme.BgSidebar
+Sidebar.BorderSizePixel = 0
+Sidebar.Parent = MainWindow
+
+local SidebarList = Instance.new("UIListLayout")
+SidebarList.Padding = UDim.new(0, 6)
+SidebarList.Parent = Sidebar
+addPadding(Sidebar, 10)
+
+local ContentArea = Instance.new("Frame")
+ContentArea.Position = UDim2.new(0, 200, 0, 54)
+ContentArea.Size = UDim2.new(1, -200, 1, -54)
+ContentArea.BackgroundTransparency = 1
+ContentArea.Parent = MainWindow
+
+local Tabs = {}
+
+local function createTab(icon, name, order)
+    local btn = Instance.new("TextButton")
+    btn.LayoutOrder = order
+    btn.Size = UDim2.new(1, 0, 0, 36)
+    btn.BackgroundColor3 = Config.Theme.BgCard
+    btn.Text = string.format("  %s  %s", icon, name)
+    btn.TextColor3 = Config.Theme.TextMuted
+    btn.Font = Enum.Font.GothamSemibold
+    btn.TextSize = 12
+    btn.TextXAlignment = Enum.TextXAlignment.Left
+    btn.AutoButtonColor = false
+    btn.Parent = Sidebar
+    addCorner(btn, 8)
+    addStroke(btn, Config.Theme.Stroke, 1, 0.5)
+
+    local indicator = Instance.new("Frame")
+    indicator.Size = UDim2.new(0, 3, 0.65, 0)
+    indicator.Position = UDim2.new(0, 3, 0.175, 0)
+    indicator.BackgroundTransparency = 1
+    indicator.BorderSizePixel = 0
+    indicator.Parent = btn
+    addCorner(indicator, 2)
+    createNeonGradient(indicator, 90)
+
+    local page = Instance.new("ScrollingFrame")
+    page.Size = UDim2.new(1, 0, 1, 0)
+    page.Position = UDim2.new(0, 0, 0, 18)
+    page.Visible = false
+    page.ScrollBarThickness = 4
+    page.ScrollBarImageColor3 = Config.Theme.Accent
+    page.CanvasSize = UDim2.new(0, 0, 0, 0)
+    page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    page.BackgroundTransparency = 1
+    page.BorderSizePixel = 0
+    page.Parent = ContentArea
+    addPadding(page, 14)
+    registerAccentFill(page, "ScrollBarImageColor3")
+
+    local list = Instance.new("UIListLayout")
+    list.Padding = UDim.new(0, 10)
+    list.SortOrder = Enum.SortOrder.LayoutOrder
+    list.Parent = page
+
+    local tabData = { Button = btn, Indicator = indicator, Page = page }
+    table.insert(Tabs, tabData)
+
+    btn.MouseEnter:Connect(function()
+        if State.ActiveTab ~= tabData then
+            tween(btn, TweenInfo.new(0.15), { BackgroundColor3 = Config.Theme.BgControl })
+        end
+    end)
+    btn.MouseLeave:Connect(function()
+        if State.ActiveTab ~= tabData then
+            tween(btn, TweenInfo.new(0.15), { BackgroundColor3 = Config.Theme.BgCard })
+        end
+    end)
+
+    btn.MouseButton1Click:Connect(function()
+        if State.ActiveTab == tabData then return end
+        State.ActiveTab = tabData
+
+        local info = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        for _, t in ipairs(Tabs) do
+            local active = (t == tabData)
+            tween(t.Button, info, {
+                BackgroundColor3 = active and Config.Theme.BgControl or Config.Theme.BgCard,
+                TextColor3 = active and Config.Theme.TextPrimary or Config.Theme.TextMuted
+            })
+            if active then
+                tween(t.Indicator, info, { BackgroundTransparency = 0 })
+                t.Page.Visible = true
+                t.Page.Position = UDim2.new(0, 0, 0, 18)
+                tween(t.Page, info, { Position = UDim2.new(0, 0, 0, 0) })
+            else
+                tween(t.Indicator, info, { BackgroundTransparency = 1 })
+                t.Page.Visible = false
+            end
+        end
+    end)
+
+    return page
+end
+
+local function createCard(parent, title, height)
+    local card = Instance.new("Frame")
+    card.Size = UDim2.new(1, 0, 0, height or 90)
+    card.BackgroundColor3 = Config.Theme.BgCard
+    card.BorderSizePixel = 0
+    card.Parent = parent
+    addCorner(card, 10)
+    addStroke(card, Config.Theme.Stroke, 1, 0.25)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Position = UDim2.new(0, 12, 0, 8)
+    lbl.Size = UDim2.new(1, -24, 0, 18)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = title
+    lbl.TextColor3 = Config.Theme.TextPrimary
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = card
+    return card
+end
+
+local function createSlider(parent, labelText, minVal, maxVal, defaultVal, yPos, onChanged)
+    local container = Instance.new("Frame")
+    container.Position = UDim2.new(0, 12, 0, yPos)
+    container.Size = UDim2.new(1, -24, 0, 38)
+    container.BackgroundTransparency = 1
+    container.Parent = parent
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, 0, 0, 16)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = string.format("%s: %d", labelText, defaultVal)
+    lbl.TextColor3 = Config.Theme.TextMuted
+    lbl.Font = Enum.Font.GothamSemibold
+    lbl.TextSize = 11
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = container
+
+    local track = Instance.new("Frame")
+    track.Position = UDim2.new(0, 0, 0, 22)
+    track.Size = UDim2.new(1, 0, 0, 10)
+    track.BackgroundColor3 = Config.Theme.BgControl
+    track.BorderSizePixel = 0
+    track.Parent = container
+    addCorner(track, 5)
+
+    local ratio = math.clamp((defaultVal - minVal) / (maxVal - minVal), 0, 1)
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new(ratio, 0, 1, 0)
+    fill.BorderSizePixel = 0
+    fill.Parent = track
+    addCorner(fill, 5)
+    createNeonGradient(fill, 0)
+
+    local dragging = false
+    local function updateFromInput(input)
+        local r = math.clamp((input.Position.X - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+        local val = math.floor(minVal + (maxVal - minVal) * r + 0.5)
+        fill.Size = UDim2.new(r, 0, 1, 0)
+        lbl.Text = string.format("%s: %d", labelText, val)
+        onChanged(val)
+    end
+
+    track.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            updateFromInput(input)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            updateFromInput(input)
+        end
+    end)
+
+    return {
+        SetValue = function(v)
+            local r = math.clamp((v - minVal) / (maxVal - minVal), 0, 1)
+            fill.Size = UDim2.new(r, 0, 1, 0)
+            lbl.Text = string.format("%s: %d", labelText, v)
+        end
+    }
+end
+
+local function createActionButton(parent, text, pos, size, onClick)
+    local b = Instance.new("TextButton")
+    b.Position = pos
+    b.Size = size
+    b.BackgroundColor3 = Config.Theme.BgControl
+    b.Text = text
+    b.TextColor3 = Config.Theme.TextPrimary
+    b.Font = Enum.Font.GothamSemibold
+    b.TextSize = 12
+    b.AutoButtonColor = false
+    b.Parent = parent
+    addCorner(b, 7)
+    local stroke = addStroke(b, Config.Theme.Stroke, 1, 0.35)
+
+    b.MouseEnter:Connect(function()
+        tween(b, TweenInfo.new(0.14), { BackgroundColor3 = Color3.fromRGB(38, 45, 65) })
+        tween(stroke, TweenInfo.new(0.14), { Color = Config.Theme.Accent, Transparency = 0.1 })
+    end)
+    b.MouseLeave:Connect(function()
+        tween(b, TweenInfo.new(0.14), { BackgroundColor3 = Config.Theme.BgControl })
+        tween(stroke, TweenInfo.new(0.14), { Color = Config.Theme.Stroke, Transparency = 0.35 })
+    end)
+
+    b.MouseButton1Click:Connect(function()
+        onClick(b)
+    end)
+    return b
+end
+
+--// =====================================================================
+--// 6. PESTAÑA 1: JUGADOR Y MOVIMIENTO
+--// =====================================================================
+local pageMove = createTab("⚡", "Jugador y Movimiento", 1)
+
+local moveCard = createCard(pageMove, "Velocidad, Salto y Gravedad", 168)
+local currentWalk = Config.Defaults.WalkSpeed
+local currentJump = Config.Defaults.JumpPower
+
+local walkSlider = createSlider(moveCard, "WalkSpeed", 16, 120, currentWalk, 30, function(v)
+    currentWalk = v
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if hum then hum.WalkSpeed = v end
+end)
+
+local jumpSlider = createSlider(moveCard, "JumpPower", 50, 180, currentJump, 74, function(v)
+    currentJump = v
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if hum then
+        hum.UseJumpPower = true
+        hum.JumpPower = v
+    end
+end)
+
+local lowGravBtn
+lowGravBtn = createActionButton(moveCard, "Gravedad baja: OFF", UDim2.new(0, 12, 0, 122), UDim2.new(0.5, -18, 0, 34), function()
+    State.LowGravity = not State.LowGravity
+    Workspace.Gravity = State.LowGravity and Config.Defaults.LowGravity or Config.Defaults.Gravity
+    lowGravBtn.Text = "Gravedad baja: " .. (State.LowGravity and "ON" or "OFF")
+    notify("Movimiento", State.LowGravity and "Gravedad baja activada." or "Gravedad normal restaurada.")
+end)
+
+createActionButton(moveCard, "Restablecer valores", UDim2.new(0.5, 6, 0, 122), UDim2.new(0.5, -18, 0, 34), function()
+    currentWalk = Config.Defaults.WalkSpeed
+    currentJump = Config.Defaults.JumpPower
+    State.LowGravity = false
+    Workspace.Gravity = Config.Defaults.Gravity
+    walkSlider.SetValue(currentWalk)
+    jumpSlider.SetValue(currentJump)
+    lowGravBtn.Text = "Gravedad baja: OFF"
+
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if hum then
+        hum.WalkSpeed = currentWalk
+        hum.UseJumpPower = true
+        hum.JumpPower = currentJump
+    end
+    notify("Movimiento", "Valores por defecto restaurados.")
+end)
+
+local telemetryCard = createCard(pageMove, "Telemetría en tiempo real", 96)
+local telemetryLbl = Instance.new("TextLabel")
+telemetryLbl.Position = UDim2.new(0, 12, 0, 32)
+telemetryLbl.Size = UDim2.new(1, -24, 1, -40)
+telemetryLbl.BackgroundTransparency = 1
+telemetryLbl.Text = "Salud: -- | Velocidad: --\nPosición: (0, 0, 0)"
+telemetryLbl.TextColor3 = Config.Theme.TextMuted
+telemetryLbl.Font = Enum.Font.Code
+telemetryLbl.TextSize = 12
+telemetryLbl.TextXAlignment = Enum.TextXAlignment.Left
+telemetryLbl.TextYAlignment = Enum.TextYAlignment.Top
+telemetryLbl.Parent = telemetryCard
+
+--// =====================================================================
+--// 7. PESTAÑA 2: EQUIPOS Y ROLES
+--// =====================================================================
+local pageTeams = createTab("🛡️", "Equipos y Roles", 2)
+
+local teamActionsCard = createCard(pageTeams, "Cambio rápido de equipo", 92)
+local teamStatusCard = createCard(pageTeams, "Estado y conteo de jugadores", 112)
+local teamStatusLbl = Instance.new("TextLabel")
+teamStatusLbl.Position = UDim2.new(0, 12, 0, 32)
+teamStatusLbl.Size = UDim2.new(1, -24, 1, -40)
+teamStatusLbl.BackgroundTransparency = 1
+teamStatusLbl.Text = "Cargando..."
+teamStatusLbl.TextColor3 = Config.Theme.TextMuted
+teamStatusLbl.Font = Enum.Font.Gotham
+teamStatusLbl.TextSize = 12
+teamStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+teamStatusLbl.TextYAlignment = Enum.TextYAlignment.Top
+teamStatusLbl.Parent = teamStatusCard
+
+local function requestTeamChange(teamName, labelEs)
+    local targetTeam = Teams:FindFirstChild(teamName)
+    local remoteSent = false
+
+    pcall(function()
+        local rep = game:GetService("ReplicatedStorage")
+        local folder = rep:FindFirstChild(Config.Remotes.RemoteTeamName)
+        local ev = folder and folder:FindFirstChild(Config.Remotes.ChangeTeamFunc)
+        if ev and ev:IsA("RemoteEvent") then
+            ev:FireServer(targetTeam or teamName)
+            remoteSent = true
+        end
+    end)
+
+    if targetTeam then
+        pcall(function()
+            LocalPlayer.Team = targetTeam
+        end)
+    end
+
+    notify("Equipos", remoteSent and ("Solicitud enviada: " .. labelEs) or ("Cambio solicitado a " .. labelEs .. "."))
+end
+
+createActionButton(teamActionsCard, "Prisionero", UDim2.new(0, 12, 0, 38), UDim2.new(0.33, -12, 0, 36), function()
+    requestTeamChange(Config.Teams.Prisoner, "Prisionero")
+end)
+createActionButton(teamActionsCard, "Guardia", UDim2.new(0.335, 2, 0, 38), UDim2.new(0.33, -12, 0, 36), function()
+    requestTeamChange(Config.Teams.Guard, "Guardia")
+end)
+createActionButton(teamActionsCard, "Criminal", UDim2.new(0.67, 0, 0, 38), UDim2.new(0.33, -12, 0, 36), function()
+    requestTeamChange(Config.Teams.Criminal, "Criminal")
+end)
+
+--// =====================================================================
+--// 8. PESTAÑA 3: TELETRANSPORTE
+--// =====================================================================
+local pageTP = createTab("📍", "Teletransporte", 3)
+
+local function teleportCharacter(cf, label)
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then
+        notify("Teletransporte", "Personaje no disponible.", 2)
+        return
+    end
+    pcall(function()
+        hrp.CFrame = cf + Vector3.new(0, 3, 0)
+    end)
+    notify("Teletransporte", "Movido a " .. label .. ".")
+end
+
+local savedCard = createCard(pageTP, "Ubicación personalizada", 88)
+createActionButton(savedCard, "Guardar ubicación", UDim2.new(0, 12, 0, 36), UDim2.new(0.5, -18, 0, 36), function()
+    local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        State.SavedCFrame = hrp.CFrame
+        notify("Teletransporte", "Posición personalizada guardada.")
+    end
+end)
+createActionButton(savedCard, "Regresar a guardada", UDim2.new(0.5, 6, 0, 36), UDim2.new(0.5, -18, 0, 36), function()
+    if State.SavedCFrame then
+        teleportCharacter(State.SavedCFrame, "ubicación guardada")
+    else
+        notify("Teletransporte", "Aún no has guardado una ubicación.")
+    end
+end)
+
+local mapCard = createCard(pageTP, "Zonas clave del mapa", 60 + (#Config.Locations * 42))
+for i, loc in ipairs(Config.Locations) do
+    createActionButton(
+        mapCard,
+        "TP: " .. loc.Name,
+        UDim2.new(0, 12, 0, 34 + (i - 1) * 42),
+        UDim2.new(1, -24, 0, 35),
+        function()
+            teleportCharacter(loc.CFrame, loc.Name)
+        end
+    )
+end
+
+--// =====================================================================
+--// 9. PESTAÑA 4: HERRAMIENTAS Y UTILIDADES
+--// =====================================================================
+local pageTools = createTab("🧰", "Herramientas", 4)
+
+local toolsCard = createCard(pageTools, "Herramientas de prueba por rol", 150)
+local toolStatusLbl = Instance.new("TextLabel")
+toolStatusLbl.Position = UDim2.new(0, 12, 0, 106)
+toolStatusLbl.Size = UDim2.new(1, -24, 0, 34)
+toolStatusLbl.BackgroundTransparency = 1
+toolStatusLbl.Text = "Selecciona un rol para asignar herramientas de prueba."
+toolStatusLbl.TextColor3 = Config.Theme.TextMuted
+toolStatusLbl.Font = Enum.Font.Gotham
+toolStatusLbl.TextSize = 11
+toolStatusLbl.TextWrapped = true
+toolStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+toolStatusLbl.Parent = toolsCard
+
+local function assignRolePreviewTools(roleKey, roleLabel)
+    local list = Config.RoleTools[roleKey] or {}
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+    local assigned = 0
+
+    if backpack then
+        for _, toolName in ipairs(list) do
+            if not backpack:FindFirstChild(toolName) then
+                local ok = pcall(function()
+                    local tool = Instance.new("Tool")
+                    tool.Name = toolName
+                    tool.RequiresHandle = false
+                    tool.Parent = backpack
+                    assigned += 1
+                end)
+                if not ok then break end
+            end
+        end
+    end
+
+    toolStatusLbl.Text = string.format("Rol %s: %s", roleLabel, table.concat(list, ", "))
+    notify("Herramientas", string.format("Perfil %s cargado (%d nuevas).", roleLabel, assigned))
+end
+
+createActionButton(toolsCard, "Set Prisionero", UDim2.new(0, 12, 0, 38), UDim2.new(0.33, -12, 0, 36), function()
+    assignRolePreviewTools("Inmates", "Prisionero")
+end)
+createActionButton(toolsCard, "Set Guardia", UDim2.new(0.335, 2, 0, 38), UDim2.new(0.33, -12, 0, 36), function()
+    assignRolePreviewTools("Guards", "Guardia")
+end)
+createActionButton(toolsCard, "Set Criminal", UDim2.new(0.67, 0, 0, 38), UDim2.new(0.33, -12, 0, 36), function()
+    assignRolePreviewTools("Criminals", "Criminal")
+end)
+
+local utilCard = createCard(pageTools, "Utilidades de personaje", 92)
+createActionButton(utilCard, "Reiniciar personaje (Respawn)", UDim2.new(0, 12, 0, 38), UDim2.new(1, -24, 0, 38), function()
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if hum then
+        hum.Health = 0
+        notify("Utilidades", "Reiniciando personaje...")
+    else
+        notify("Utilidades", "No hay personaje activo.")
+    end
+end)
+
+--// =====================================================================
+--// 10. PESTAÑA 5: PERSONALIZACIÓN (ZOEHUD)
+--// =====================================================================
+local pageTheme = createTab("🎨", "Personalización", 5)
+
+local themeCard = createCard(pageTheme, "Paleta neón de ZoeHUD", 116)
+for i, preset in ipairs(Config.AccentPresets) do
+    local swatch = Instance.new("TextButton")
+    swatch.Position = UDim2.new(0, 12 + (i - 1) * 89, 0, 42)
+    swatch.Size = UDim2.new(0, 81, 0, 44)
+    swatch.BackgroundColor3 = preset.Primary
+    swatch.Text = preset.Name
+    swatch.TextColor3 = Color3.fromRGB(12, 14, 20)
+    swatch.Font = Enum.Font.GothamBold
+    swatch.TextSize = 11
+    swatch.Parent = themeCard
+    addCorner(swatch, 8)
+    addStroke(swatch, Color3.fromRGB(255, 255, 255), 1, 0.4)
+
+    swatch.MouseButton1Click:Connect(function()
+        applyTheme(preset.Primary, preset.Secondary)
+        notify("ZoeHUD", "Tema cambiado a " .. preset.Name .. ".")
+    end)
+end
+
+local shortcutCard = createCard(pageTheme, "Atajos y ventana", 90)
+local shortcutLbl = Instance.new("TextLabel")
+shortcutLbl.Position = UDim2.new(0, 12, 0, 34)
+shortcutLbl.Size = UDim2.new(1, -24, 0, 42)
+shortcutLbl.BackgroundTransparency = 1
+shortcutLbl.Text = "• Arrastra el encabezado ZOEHUD para mover el menú.\n• [RightShift] oculta/muestra | '—' minimiza a barra compacta."
+shortcutLbl.TextColor3 = Config.Theme.TextMuted
+shortcutLbl.Font = Enum.Font.Gotham
+shortcutLbl.TextSize = 12
+shortcutLbl.TextXAlignment = Enum.TextXAlignment.Left
+shortcutLbl.Parent = shortcutCard
+
+--// =====================================================================
+--// 11. PESTAÑA 6: COMBATE Y APUNTADO (SILENT AIM SIN TOCAR CÁMARA)
+--// =====================================================================
+local pageCombat = createTab("🎯", "Combate y Apuntado", 6)
+
+local aimCard = createCard(pageCombat, "Silent Aim & FOV (Cámara intacta)", 242)
+
+local silentBtn
+silentBtn = createActionButton(aimCard, "Silent Aim: OFF", UDim2.new(0, 12, 0, 36), UDim2.new(0.5, -18, 0, 34), function()
+    Config.Combat.SilentAim = not Config.Combat.SilentAim
+    silentBtn.Text = "Silent Aim: " .. (Config.Combat.SilentAim and "ON" or "OFF")
+    notify("ZoeHUD Combat", Config.Combat.SilentAim and "Silent Aim activado (sin mover cámara)." or "Silent Aim desactivado.")
+end)
+
+local fovVisBtn
+fovVisBtn = createActionButton(aimCard, "Círculo FOV: ON", UDim2.new(0.5, 6, 0, 36), UDim2.new(0.5, -18, 0, 34), function()
+    Config.Combat.ShowFOV = not Config.Combat.ShowFOV
+    fovVisBtn.Text = "Círculo FOV: " .. (Config.Combat.ShowFOV and "ON" or "OFF")
+    notify("ZoeHUD Combat", Config.Combat.ShowFOV and "Círculo FOV visible." or "Círculo FOV oculto.")
+end)
+
+createSlider(aimCard, "Radio FOV (px)", 40, 360, Config.Combat.FOVRadius, 80, function(v)
+    Config.Combat.FOVRadius = v
+end)
+
+local teamCheckBtn
+teamCheckBtn = createActionButton(aimCard, "Team Check: ON", UDim2.new(0, 12, 0, 128), UDim2.new(0.5, -18, 0, 34), function()
+    Config.Combat.TeamCheck = not Config.Combat.TeamCheck
+    teamCheckBtn.Text = "Team Check: " .. (Config.Combat.TeamCheck and "ON" or "OFF")
+    notify("ZoeHUD Combat", Config.Combat.TeamCheck and "Team Check activado." or "Team Check desactivado.")
+end)
+
+local targetIndex = 1
+local partBtn
+partBtn = createActionButton(aimCard, "Parte: " .. Config.Combat.TargetPart, UDim2.new(0.5, 6, 0, 128), UDim2.new(0.5, -18, 0, 34), function()
+    targetIndex = (targetIndex % #Config.Combat.TargetParts) + 1
+    Config.Combat.TargetPart = Config.Combat.TargetParts[targetIndex]
+    partBtn.Text = "Parte: " .. Config.Combat.TargetPart
+    notify("ZoeHUD Combat", "Objetivo cambiado a " .. Config.Combat.TargetPart .. ".")
+end)
+
+local aimStatusBox = Instance.new("Frame")
+aimStatusBox.Position = UDim2.new(0, 12, 0, 172)
+aimStatusBox.Size = UDim2.new(1, -24, 0, 56)
+aimStatusBox.BackgroundColor3 = Config.Theme.BgControl
+aimStatusBox.BorderSizePixel = 0
+aimStatusBox.Parent = aimCard
+addCorner(aimStatusBox, 8)
+addStroke(aimStatusBox, Config.Theme.Stroke, 1, 0.3)
+
+local aimInfoLbl = Instance.new("TextLabel")
+aimInfoLbl.Position = UDim2.new(0, 10, 0, 6)
+aimInfoLbl.Size = UDim2.new(1, -20, 1, -12)
+aimInfoLbl.BackgroundTransparency = 1
+aimInfoLbl.Text = "Estado: Inactivo | Objetivo: Ninguno"
+aimInfoLbl.TextColor3 = Config.Theme.TextPrimary
+aimInfoLbl.Font = Enum.Font.Code
+aimInfoLbl.TextSize = 11
+aimInfoLbl.TextWrapped = true
+aimInfoLbl.TextXAlignment = Enum.TextXAlignment.Left
+aimInfoLbl.Parent = aimStatusBox
+
+local function isEnemyForCombat(player)
+    if player == LocalPlayer then return false end
+    if not Config.Combat.TeamCheck then return true end
+    local ok, same = pcall(function()
+        return player.Team ~= nil and LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team
+    end)
+    return not (ok and same)
+end
+
+local function getSilentAimTarget()
+    local camera = Workspace.CurrentCamera
+    if not camera then return nil end
+
+    local center = Vector2.new(camera.ViewportSize.X * 0.5, camera.ViewportSize.Y * 0.5)
+    local bestPart = nil
+    local bestDist = Config.Combat.FOVRadius
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if isEnemyForCombat(plr) and plr.Character then
+            local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > 0 then
+                local part = plr.Character:FindFirstChild(Config.Combat.TargetPart)
+                    or plr.Character:FindFirstChild("Head")
+                    or plr.Character:FindFirstChild("HumanoidRootPart")
+                if part and part:IsA("BasePart") then
+                    local screenPos, onScreen = camera:WorldToViewportPoint(part.Position)
+                    if onScreen and screenPos.Z > 0 then
+                        local dist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+                        if dist <= bestDist then
+                            bestDist = dist
+                            bestPart = part
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return bestPart
+end
+
+local hookInstalled = false
+pcall(function()
+    if typeof(getrawmetatable) == "function" and typeof(hookmetamethod) == "function" then
+        local mt = getrawmetatable(game)
+        local oldNamecall = mt and mt.__namecall
+        if oldNamecall then
+            local oldHook
+            oldHook = hookmetamethod(game, "__namecall", function(self, ...)
+                local method = getnamecallmethod and getnamecallmethod() or ""
+                if not State.Destroyed and Config.Combat.SilentAim and self == Workspace then
+                    local targetPart = getSilentAimTarget()
+                    if targetPart then
+                        local args = { ... }
+                        if method == "Raycast" and typeof(args[1]) == "Vector3" then
+                            local origin = args[1]
+                            args[2] = (targetPart.Position - origin).Unit * 1000
+                            return oldHook(self, table.unpack(args))
+                        elseif (method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList") and typeof(args[1]) == "Ray" then
+                            local origin = args[1].Origin
+                            args[1] = Ray.new(origin, (targetPart.Position - origin).Unit * 1000)
+                            return oldHook(self, table.unpack(args))
+                        end
+                    end
+                end
+                return oldHook(self, ...)
+            end)
+            hookInstalled = true
+        end
+    end
+end)
+
+--// =====================================================================
+--// 12. PESTAÑA 7: VISUALES (ESP), FILTROS, TRACERS Y ALERTAS
+--// =====================================================================
+local pageVisuals = createTab("👁️", "Visuales (ESP)", 7)
+
+local espCard = createCard(pageVisuals, "ESP de jugadores y trazadores", 172)
+
+local espBtn
+espBtn = createActionButton(espCard, "ESP Jugadores: OFF", UDim2.new(0, 12, 0, 36), UDim2.new(0.5, -18, 0, 34), function()
+    Config.Visuals.ESP = not Config.Visuals.ESP
+    espBtn.Text = "ESP Jugadores: " .. (Config.Visuals.ESP and "ON" or "OFF")
+    notify("ZoeHUD ESP", Config.Visuals.ESP and "ESP activado." or "ESP desactivado.")
+end)
+
+local boxBtn
+boxBtn = createActionButton(espCard, "Cajas (Boxes): ON", UDim2.new(0.5, 6, 0, 36), UDim2.new(0.5, -18, 0, 34), function()
+    Config.Visuals.ShowBoxes = not Config.Visuals.ShowBoxes
+    boxBtn.Text = "Cajas (Boxes): " .. (Config.Visuals.ShowBoxes and "ON" or "OFF")
+end)
+
+local tracerBtn
+tracerBtn = createActionButton(espCard, "Tracers: OFF", UDim2.new(0, 12, 0, 80), UDim2.new(0.5, -18, 0, 34), function()
+    Config.Visuals.ShowTracers = not Config.Visuals.ShowTracers
+    tracerBtn.Text = "Tracers: " .. (Config.Visuals.ShowTracers and "ON" or "OFF")
+end)
+
+local itemsBtn
+itemsBtn = createActionButton(espCard, "Objetos/Zonas: OFF", UDim2.new(0.5, 6, 0, 80), UDim2.new(0.5, -18, 0, 34), function()
+    Config.Visuals.ShowMapItems = not Config.Visuals.ShowMapItems
+    itemsBtn.Text = "Objetos/Zonas: " .. (Config.Visuals.ShowMapItems and "ON" or "OFF")
+end)
+
+local filterLbl = Instance.new("TextLabel")
+filterLbl.Position = UDim2.new(0, 12, 0, 124)
+filterLbl.Size = UDim2.new(1, -24, 0, 36)
+filterLbl.BackgroundTransparency = 1
+filterLbl.Text = "Colores: Prisioneros (Ámbar) • Guardias (Azul) • Criminales (Rojo)"
+filterLbl.TextColor3 = Config.Theme.TextMuted
+filterLbl.Font = Enum.Font.Gotham
+filterLbl.TextSize = 11
+filterLbl.TextWrapped = true
+filterLbl.TextXAlignment = Enum.TextXAlignment.Left
+filterLbl.Parent = espCard
+
+local filterCard = createCard(pageVisuals, "Filtros por bando", 92)
+
+local fPrisoners
+fPrisoners = createActionButton(filterCard, "Prisioneros: ON", UDim2.new(0, 12, 0, 38), UDim2.new(0.33, -12, 0, 36), function()
+    Config.Visuals.TeamFilters.Inmates = not Config.Visuals.TeamFilters.Inmates
+    fPrisoners.Text = "Prisioneros: " .. (Config.Visuals.TeamFilters.Inmates and "ON" or "OFF")
+end)
+
+local fGuards
+fGuards = createActionButton(filterCard, "Guardias: ON", UDim2.new(0.335, 2, 0, 38), UDim2.new(0.33, -12, 0, 36), function()
+    Config.Visuals.TeamFilters.Guards = not Config.Visuals.TeamFilters.Guards
+    fGuards.Text = "Guardias: " .. (Config.Visuals.TeamFilters.Guards and "ON" or "OFF")
+end)
+
+local fCrims
+fCrims = createActionButton(filterCard, "Criminales: ON", UDim2.new(0.67, 0, 0, 38), UDim2.new(0.33, -12, 0, 36), function()
+    Config.Visuals.TeamFilters.Criminals = not Config.Visuals.TeamFilters.Criminals
+    fCrims.Text = "Criminales: " .. (Config.Visuals.TeamFilters.Criminals and "ON" or "OFF")
+end)
+
+-- Objetos de ESP nativos por jugador
+local PlayerESPObjects = {}
+
+local function getTeamColorAndFilter(player)
+    local tName = player.Team and player.Team.Name or "Other"
+    if tName == Config.Teams.Prisoner then
+        return Config.Visuals.TeamColors.Inmates, Config.Visuals.TeamFilters.Inmates, "Prisionero"
+    elseif tName == Config.Teams.Guard then
+        return Config.Visuals.TeamColors.Guards, Config.Visuals.TeamFilters.Guards, "Guardia"
+    elseif tName == Config.Teams.Criminal then
+        return Config.Visuals.TeamColors.Criminals, Config.Visuals.TeamFilters.Criminals, "Criminal"
+    end
+    return Config.Visuals.TeamColors.Other, Config.Visuals.TeamFilters.Other, tName
+end
+
+local function createPlayerESP(player)
+    if player == LocalPlayer or PlayerESPObjects[player] then return end
+
+    local box = Instance.new("Frame")
+    box.BackgroundTransparency = 1
+    box.Visible = false
+    box.ZIndex = 3
+    box.Parent = ESPFolder
+    local boxStroke = addStroke(box, Color3.new(1, 1, 1), 1.5, 0.1)
+
+    local info = Instance.new("TextLabel")
+    info.AnchorPoint = Vector2.new(0.5, 1)
+    info.BackgroundTransparency = 0.45
+    info.BackgroundColor3 = Color3.fromRGB(10, 12, 18)
+    info.TextColor3 = Color3.new(1, 1, 1)
+    info.Font = Enum.Font.Code
+    info.TextSize = 10
+    info.Visible = false
+    info.ZIndex = 4
+    info.Parent = ESPFolder
+    addCorner(info, 4)
+
+    local tracer = Instance.new("Frame")
+    tracer.AnchorPoint = Vector2.new(0.5, 0.5)
+    tracer.BorderSizePixel = 0
+    tracer.Visible = false
+    tracer.ZIndex = 2
+    tracer.Parent = ESPFolder
+
+    PlayerESPObjects[player] = { Box = box, Stroke = boxStroke, Info = info, Tracer = tracer }
+end
+
+local function removePlayerESP(player)
+    local entry = PlayerESPObjects[player]
+    if entry then
+        entry.Box:Destroy()
+        entry.Info:Destroy()
+        entry.Tracer:Destroy()
+        PlayerESPObjects[player] = nil
+    end
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+    createPlayerESP(plr)
+end
+Players.PlayerAdded:Connect(createPlayerESP)
+Players.PlayerRemoving:Connect(removePlayerESP)
+
+-- Marcadores de objetos clave y zonas (Armería / Escape)
+local ZoneMarkers = {}
+for _, z in ipairs(Config.Visuals.KeyZones) do
+    local lbl = Instance.new("TextLabel")
+    lbl.AnchorPoint = Vector2.new(0.5, 0.5)
+    lbl.BackgroundColor3 = Color3.fromRGB(12, 15, 24)
+    lbl.BackgroundTransparency = 0.35
+    lbl.TextColor3 = z.Color
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 11
+    lbl.Visible = false
+    lbl.ZIndex = 3
+    lbl.Parent = ESPFolder
+    addCorner(lbl, 5)
+    addStroke(lbl, z.Color, 1, 0.3)
+    table.insert(ZoneMarkers, { Data = z, Label = lbl })
+end
+
+--// =====================================================================
+--// 13. CONTROLES DE VENTANA, ANIMACIÓN DE GRADIENTE Y BUCLES
+--// =====================================================================
+MinBtn.MouseButton1Click:Connect(function()
+    State.Minimized = not State.Minimized
+    local info = TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    tween(MainWindow, info, { Size = State.Minimized and MIN_SIZE or FULL_SIZE })
+    tween(Shadow, info, {
+        Size = (State.Minimized and MIN_SIZE or FULL_SIZE) + UDim2.fromOffset(36, 36),
+        ImageTransparency = State.Minimized and 0.92 or 0.72
+    })
+    MinBtn.Text = State.Minimized and "+" or "—"
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+    State.Destroyed = true
+    Config.Combat.SilentAim = false
+    Config.Combat.ShowFOV = false
+    Config.Visuals.ESP = false
+    Workspace.Gravity = Config.Defaults.Gravity
+    local info = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+    tween(Shadow, info, { ImageTransparency = 1 })
+    local out = tween(MainWindow, info, { Size = UDim2.new(0, 0, 0, 0) })
+    out.Completed:Wait()
+    ScreenGui:Destroy()
+end)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed or State.Destroyed then return end
+    if input.KeyCode == Config.ToggleKey then
+        State.MenuVisible = not State.MenuVisible
+        MainWindow.Visible = State.MenuVisible
+        Shadow.Visible = State.MenuVisible
+        notify("ZoeHUD", State.MenuVisible and "Menú visible." or "Menú oculto.", 1.5)
+    end
+end)
+
+LocalPlayer.CharacterAdded:Connect(function(char)
+    task.wait(0.35)
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        hum.WalkSpeed = currentWalk
+        hum.UseJumpPower = true
+        hum.JumpPower = currentJump
+    end
+end)
+
+local gradAngle = 0
+RunService.RenderStepped:Connect(function(dt)
+    if State.Destroyed then return end
+
+    gradAngle = (gradAngle + dt * 42) % 360
+    for _, grad in ipairs(NeonGradients) do
+        if grad and grad.Parent then
+            grad.Rotation = gradAngle
+        end
+    end
+
+    local camera = Workspace.CurrentCamera
+    if not camera then return end
+
+    local vp = camera.ViewportSize
+    local diameter = Config.Combat.FOVRadius * 2
+    FOVCircle.Size = UDim2.fromOffset(diameter, diameter)
+    FOVCircle.Position = UDim2.fromOffset(vp.X * 0.5, vp.Y * 0.5)
+    FOVCircle.Visible = Config.Combat.ShowFOV and (State.MenuVisible or Config.Combat.SilentAim)
+
+    if not State.Minimized then
+        Shadow.Position = MainWindow.Position + UDim2.fromOffset(0, 4)
+    end
+
+    -- Actualizar ESP de jugadores
+    local myHRP = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    local bottomCenter = Vector2.new(vp.X * 0.5, vp.Y)
+
+    for plr, esp in pairs(PlayerESPObjects) do
+        local char = plr.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local color, allowed, teamLabel = getTeamColorAndFilter(plr)
+
+        if Config.Visuals.ESP and allowed and hrp and hum and hum.Health > 0 then
+            local pos, onScreen = camera:WorldToViewportPoint(hrp.Position)
+            if onScreen and pos.Z > 0 then
+                local dist = myHRP and (hrp.Position - myHRP.Position).Magnitude or 0
+                local scale = math.clamp(1200 / pos.Z, 26, 150)
+                local w, h = scale * 0.72, scale * 1.15
+
+                esp.Box.Visible = Config.Visuals.ShowBoxes
+                esp.Box.Size = UDim2.fromOffset(w, h)
+                esp.Box.Position = UDim2.fromOffset(pos.X - w * 0.5, pos.Y - h * 0.5)
+                esp.Stroke.Color = color
+
+                esp.Info.Visible = Config.Visuals.ShowBoxes
+                esp.Info.Text = string.format(" %s [%s] %.0fm HP:%d ", plr.Name, teamLabel, dist, math.floor(hum.Health))
+                esp.Info.Size = UDim2.fromOffset(math.max(110, #esp.Info.Text * 6.4), 18)
+                esp.Info.Position = UDim2.fromOffset(pos.X, pos.Y - h * 0.5 - 4)
+                esp.Info.TextColor3 = color
+
+                if Config.Visuals.ShowTracers then
+                    local targetPt = Vector2.new(pos.X, pos.Y)
+                    local delta = targetPt - bottomCenter
+                    local len = delta.Magnitude
+                    esp.Tracer.Visible = true
+                    esp.Tracer.Size = UDim2.fromOffset(2, len)
+                    esp.Tracer.Position = UDim2.fromOffset((bottomCenter.X + targetPt.X) * 0.5, (bottomCenter.Y + targetPt.Y) * 0.5)
+                    esp.Tracer.Rotation = math.deg(math.atan2(delta.Y, delta.X)) - 90
+                    esp.Tracer.BackgroundColor3 = color
+                else
+                    esp.Tracer.Visible = false
+                end
+            else
+                esp.Box.Visible = false
+                esp.Info.Visible = false
+                esp.Tracer.Visible = false
+            end
+        else
+            esp.Box.Visible = false
+            esp.Info.Visible = false
+            esp.Tracer.Visible = false
+        end
+    end
+
+    -- Actualizar marcadores de zonas clave (Armería / Escape)
+    for _, zm in ipairs(ZoneMarkers) do
+        if Config.Visuals.ShowMapItems then
+            local p, onScreen = camera:WorldToViewportPoint(zm.Data.Pos)
+            if onScreen and p.Z > 0 then
+                local d = myHRP and (zm.Data.Pos - myHRP.Position).Magnitude or 0
+                zm.Label.Visible = true
+                zm.Label.Text = string.format(" %s (%.0fm) ", zm.Data.Name, d)
+                zm.Label.Size = UDim2.fromOffset(#zm.Label.Text * 6.8, 20)
+                zm.Label.Position = UDim2.fromOffset(p.X, p.Y)
+            else
+                zm.Label.Visible = false
+            end
+        else
+            zm.Label.Visible = false
+        end
+    end
+end)
+
+if Tabs[1] then
+    Tabs[1].Button:Activate()
+end
+
+-- Telemetría, conteo de equipos y detección de objetivo
+task.spawn(function()
+    while ScreenGui.Parent and not State.Destroyed do
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+
+        if hum and hrp then
+            local pos = hrp.Position
+            telemetryLbl.Text = string.format(
+                "Salud: %d / %d | Velocidad: %.1f\nPosición: (%.1f, %.1f, %.1f)",
+                math.floor(hum.Health + 0.5),
+                math.floor(hum.MaxHealth + 0.5),
+                hrp.AssemblyLinearVelocity.Magnitude,
+                pos.X, pos.Y, pos.Z
+            )
+        end
+
+        local counts = { Inmates = 0, Guards = 0, Criminals = 0, Other = 0 }
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local tName = plr.Team and plr.Team.Name or ""
+            if tName == Config.Teams.Prisoner then
+                counts.Inmates += 1
+            elseif tName == Config.Teams.Guard then
+                counts.Guards += 1
+            elseif tName == Config.Teams.Criminal then
+                counts.Criminals += 1
+            else
+                counts.Other += 1
+            end
+        end
+
+        local currentTeamName = LocalPlayer.Team and LocalPlayer.Team.Name or "Sin equipo"
+        teamStatusLbl.Text = string.format(
+            "Equipo actual: %s\nPrisioneros: %d  |  Guardias: %d  |  Criminales: %d  |  Otros: %d",
+            currentTeamName, counts.Inmates, counts.Guards, counts.Criminals, counts.Other
+        )
+
+        local target = Config.Combat.SilentAim and getSilentAimTarget() or nil
+        if target and target.Parent then
+            local targetName = target.Parent.Name
+            LockBadge.Visible = true
+            LockDot.BackgroundColor3 = Color3.fromRGB(0, 255, 163)
+            LockText.Text = string.format("LOCK: %s [%s]", targetName, Config.Combat.TargetPart)
+            aimInfoLbl.Text = string.format(
+                "ACTIVO • Detectando: %s (%s)\nHook __namecall: %s",
+                targetName,
+                Config.Combat.TargetPart,
+                hookInstalled and "Listo" or "No disponible"
+            )
+            if Config.Combat.NotifyOnLock and State.LockedTargetName ~= targetName then
+                notify("Silent Aim", "Objetivo detectado: " .. targetName, 1.4)
+            end
+            State.LockedTargetName = targetName
+        else
+            State.LockedTargetName = nil
+            LockBadge.Visible = Config.Combat.SilentAim
+            LockDot.BackgroundColor3 = Color3.fromRGB(255, 190, 55)
+            LockText.Text = Config.Combat.SilentAim and "SILENT AIM: BUSCANDO EN FOV..." or "SILENT AIM: OFF"
+            aimInfoLbl.Text = string.format(
+                "%s • Sin objetivo dentro del FOV\nHook __namecall: %s",
+                Config.Combat.SilentAim and "ACTIVO" or "INACTIVO",
+                hookInstalled and "Listo" or "No disponible"
+            )
+        end
+
+        task.wait(0.15)
+    end
+end)
+
+notify("ZoeHUD", "Cargado con 7 pestañas • Cámara intacta • RightShift.")
